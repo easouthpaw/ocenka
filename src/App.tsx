@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { toBlob } from 'html-to-image'
 import mascot from './assets/mascot.png'
+import formulaPhoto from './assets/rating-formulas.jpg'
 import Guide from './Guide'
 import Footer from './Footer'
 
@@ -9,13 +10,24 @@ const FIRST_HALF = 7 // недели 1–7 → Р1, 8–15 → Р2
 const NP = 'np' // «не предусмотрено» — клетка не учитывается
 
 const ROWS = [
-  { id: 'lec', name: 'Лекции', short: 'Лек', weight: 0.2 },
-  { id: 'prac', name: 'Практика', short: 'Прак', weight: 0.5 },
-  { id: 'sro', name: 'СРО', short: 'СРО', weight: 0.3 },
+  { id: 'lec', name: 'Лекции', short: 'Лек', formula: 'Л_ср' },
+  { id: 'prac', name: 'Практика/Лабораторные', short: 'Прак/Лаб', formula: 'П_ср' },
+  { id: 'sro', name: 'СРО', short: 'СРО', formula: 'СРО_ср' },
 ] as const
 
 type RowId = (typeof ROWS)[number]['id']
 type Grid = Record<RowId, string[]>
+type WeightedRow = (typeof ROWS)[number] & { weight: number }
+
+const SUBJECT_TYPES = [
+  { id: 'all', label: 'Лекции + Практика/Лаб + СРО', weights: { lec: 20, prac: 50, sro: 30 } },
+  { id: 'practice', label: 'Практика/Лаб + СРО', weights: { lec: 0, prac: 70, sro: 30 } },
+  { id: 'lecture', label: 'Лекции + СРО', weights: { lec: 70, prac: 0, sro: 30 } },
+] as const
+
+type SubjectType = (typeof SUBJECT_TYPES)[number]['id']
+const DEFAULT_SUBJECT_TYPE = SUBJECT_TYPES[0]
+const getSubjectType = (id: unknown) => SUBJECT_TYPES.find((subject) => subject.id === id) ?? DEFAULT_SUBJECT_TYPE
 
 const GRADES = [
   { letter: 'A', min: 95 },
@@ -37,15 +49,16 @@ const SCHOLARSHIPS = [
 
 const STORAGE_KEY = 'enu-exam-calc-v1'
 const DEMO_KEY = 'enu-exam-calc-demo-v1'
-const CAPTURE_WIDTH = 900
+const CAPTURE_WIDTH = 980
 
-type State = { grid: Grid; rk1: string; rk2: string; target: string }
+type State = { grid: Grid; rk1: string; rk2: string; target: string; subjectType: SubjectType }
 
 const emptyState = (): State => ({
   grid: { lec: Array(WEEKS).fill(''), prac: Array(WEEKS).fill(''), sro: Array(WEEKS).fill('') },
   rk1: '',
   rk2: '',
   target: '90',
+  subjectType: DEFAULT_SUBJECT_TYPE.id,
 })
 
 /** Выдуманный, но правдоподобный семестр — чтобы показать, как всё работает. */
@@ -58,9 +71,10 @@ const demoState = (): State => ({
   rk1: '82',
   rk2: '78',
   target: '90',
+  subjectType: DEFAULT_SUBJECT_TYPE.id,
 })
 
-const isEmptyState = (s: State) => !s.rk1 && !s.rk2 && ROWS.every((r) => s.grid[r.id].every((v) => v === ''))
+const isEmptyState = (s: State) => s.subjectType === DEFAULT_SUBJECT_TYPE.id && !s.rk1 && !s.rk2 && ROWS.every((r) => s.grid[r.id].every((v) => v === ''))
 
 /** undefined — пример не открыт; null — открыт поверх пустой таблицы; State — свои оценки, к которым можно вернуться. */
 type DemoBackup = State | null | undefined
@@ -85,7 +99,13 @@ function loadState(): State {
     for (const r of ROWS) {
       if (Array.isArray(parsed.grid?.[r.id])) base.grid[r.id] = base.grid[r.id].map((_, i) => sanitize(parsed.grid[r.id][i]))
     }
-    return { ...base, rk1: sanitize(parsed.rk1), rk2: sanitize(parsed.rk2), target: parsed.target === undefined ? '90' : sanitize(parsed.target) }
+    return {
+      ...base,
+      rk1: sanitize(parsed.rk1),
+      rk2: sanitize(parsed.rk2),
+      target: parsed.target === undefined ? '90' : sanitize(parsed.target),
+      subjectType: getSubjectType(parsed.subjectType).id,
+    }
   } catch {
     return emptyState()
   }
@@ -115,13 +135,16 @@ const num = (s: string) => {
   return Number.isFinite(n) ? n : null
 }
 
+// Убирает погрешность двоичной арифметики перед сравнением с порогами и округлением вверх.
+const stableScore = (n: number) => Number(n.toFixed(12))
+
 const fmt = (n: number | null, d = 1) => (n === null ? '—' : (Math.round(n * 10 ** d) / 10 ** d).toString().replace('.', ','))
 
 /** ТК за период: взвешенное среднее по строкам, где есть хотя бы одна оценка. Пустые и н.п. клетки не считаются. */
-function currentControl(grid: Grid, from: number, to: number) {
+function currentControl(grid: Grid, rows: WeightedRow[], from: number, to: number) {
   let sum = 0
   let weights = 0
-  for (const r of ROWS) {
+  for (const r of rows) {
     const vals = grid[r.id]
       .slice(from, to)
       .map(num)
@@ -142,7 +165,7 @@ type Need = { kind: 'min' } | { kind: 'score'; value: number } | { kind: 'imposs
 /** Сколько нужно на сессии, чтобы итог был не ниже goal. */
 function needFor(goal: number, avg: number, admitted: boolean): Need {
   if (!admitted) return { kind: 'blocked' }
-  const session = (goal - avg * 0.6) / 0.4
+  const session = stableScore((goal - avg * 0.6) / 0.4)
   if (session > 100) return { kind: 'impossible', max: avg * 0.6 + 40 }
   if (session <= 50) return { kind: 'min' }
   return { kind: 'score', value: Math.ceil(session * 10) / 10 }
@@ -156,7 +179,11 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null)
   const [sharing, setSharing] = useState(false)
   const pageRef = useRef<HTMLElement>(null)
-  const { grid, rk1, rk2, target } = state
+  const { grid, rk1, rk2, target, subjectType } = state
+  const rows = useMemo(() => {
+    const { weights } = getSubjectType(subjectType)
+    return ROWS.map((row) => ({ ...row, weight: weights[row.id] })).filter((row) => row.weight > 0)
+  }, [subjectType])
   const demo = demoBackup !== undefined
 
   useEffect(() => {
@@ -203,16 +230,16 @@ export default function App() {
   }
 
   const calc = useMemo(() => {
-    const tk1 = currentControl(grid, 0, FIRST_HALF)
-    const tk2 = currentControl(grid, FIRST_HALF, WEEKS)
+    const tk1 = currentControl(grid, rows, 0, FIRST_HALF)
+    const tk2 = currentControl(grid, rows, FIRST_HALF, WEEKS)
     const rk1n = num(rk1)
     const rk2n = num(rk2)
-    const r1 = tk1 !== null && rk1n !== null ? (tk1 + rk1n) / 2 : null
-    const r2 = tk2 !== null && rk2n !== null ? (tk2 + rk2n) / 2 : null
-    const avg = r1 !== null && r2 !== null ? (r1 + r2) / 2 : null
-    const admitted = r1 !== null && r2 !== null && r1 >= 50 && r2 >= 50
+    const r1 = tk1 !== null && rk1n !== null ? stableScore((tk1 + rk1n) / 2) : null
+    const r2 = tk2 !== null && rk2n !== null ? stableScore((tk2 + rk2n) / 2) : null
+    const avg = r1 !== null && r2 !== null ? stableScore((r1 + r2) / 2) : null
+    const admitted = avg !== null && avg >= 50
     return { tk1, tk2, r1, r2, avg, admitted, t: num(target) }
-  }, [grid, rk1, rk2, target])
+  }, [grid, rows, rk1, rk2, target])
 
   const missing =
     calc.tk1 === null
@@ -227,7 +254,7 @@ export default function App() {
 
   const reset = () => {
     if (!confirm('Очистить все оценки?')) return
-    setState(emptyState())
+    setState((s) => ({ ...emptyState(), subjectType: s.subjectType }))
     setDemoBackup(undefined)
   }
 
@@ -240,7 +267,7 @@ export default function App() {
   }
 
   const exitDemo = () => {
-    setState(demoBackup ?? emptyState())
+    setState(demoBackup ? { ...demoBackup, subjectType: getSubjectType(demoBackup.subjectType).id } : emptyState())
     setDemoBackup(undefined)
   }
 
@@ -255,24 +282,39 @@ export default function App() {
     setSharing(true)
     // Снимок делается в ширину десктопа, чтобы таблица влезла целиком даже с телефона.
     const makeBlob = async () => {
-      const blob = await toBlob(node, {
-        pixelRatio: 2,
-        backgroundColor: '#ffffff',
-        width: CAPTURE_WIDTH,
-        height: node.scrollHeight,
-        style: { width: `${CAPTURE_WIDTH}px`, maxWidth: 'none', margin: '0' },
-        filter: (el) => !(el instanceof HTMLElement && el.dataset.noCapture !== undefined),
-      })
-      if (!blob) throw new Error('empty')
-      return blob
+      const frame = document.createElement('div')
+      frame.inert = true
+      frame.style.cssText = 'position: fixed; top: 0; right: 100%; pointer-events: none;'
+      const snapshot = node.cloneNode(false) as HTMLElement
+      snapshot.style.cssText = `width: ${CAPTURE_WIDTH}px; max-width: none; padding-block: 24px; margin: 0;`
+
+      for (const section of node.querySelectorAll<HTMLElement>(':scope > [data-capture-section]')) {
+        const copy = section.cloneNode(true) as HTMLElement
+        copy.querySelectorAll('[data-no-capture]').forEach((element) => element.remove())
+        snapshot.append(copy)
+      }
+      const firstSection = snapshot.firstElementChild as HTMLElement | null
+      if (!firstSection) throw new Error('empty')
+      firstSection.style.marginTop = '0'
+
+      frame.append(snapshot)
+      document.body.append(frame)
+      try {
+        const blob = await toBlob(snapshot, { pixelRatio: 2, backgroundColor: '#ffffff' })
+        if (!blob) throw new Error('empty')
+        return blob
+      } finally {
+        frame.remove()
+      }
     }
+    const image = makeBlob()
     try {
       // Promise передаётся сразу, иначе Safari теряет разрешение на запись в буфер.
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': makeBlob() })])
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })])
       setToast('Скриншот скопирован')
     } catch {
       try {
-        const blob = await makeBlob()
+        const blob = await image
         const file = new File([blob], 'ocenki.png', { type: 'image/png' })
         if (navigator.canShare?.({ files: [file] })) {
           await navigator.share({ files: [file] })
@@ -316,6 +358,10 @@ export default function App() {
           <img src={mascot} alt="" className="-ml-1 h-[78px] w-[78px] rounded-xl object-cover" />
           <h1 className="mt-4 text-[34px] leading-[1.15] font-bold tracking-[-0.025em] sm:text-[40px]">Сколько нужно на сессии</h1>
           <p className="mt-2 text-[16px] leading-[1.6] text-notion-muted">Заполни оценки за семестр и выбери, какую итоговую хочешь.</p>
+          <div className="mt-5 rounded-md bg-notion-surface px-4 py-4 text-[15px] leading-[1.55]">
+            <p className="font-semibold">Неофициальный калькулятор · студенческий проект</p>
+            <p className="text-notion-muted">В расчётах возможны ошибки и расхождения с правилами твоей дисциплины. Сверь результат с силлабусом или уточни его у преподавателя.</p>
+          </div>
           <div data-no-capture className="mt-5 flex flex-wrap gap-2">
             <button
               onClick={showDemo}
@@ -358,6 +404,7 @@ export default function App() {
 
         {/* Таблица */}
         <Section
+          capture
           title="Оценки по неделям"
           right={
             <button
@@ -369,6 +416,13 @@ export default function App() {
             </button>
           }
         >
+          <div role="group" aria-label="Тип дисциплины" className="mb-3 inline-flex flex-wrap rounded-md bg-notion-surface p-0.5 text-[13px] font-medium">
+            {SUBJECT_TYPES.map(({ id, label }) => (
+              <Segment key={id} active={getSubjectType(subjectType).id === id} onClick={() => setState((s) => ({ ...s, subjectType: id }))}>
+                {label}
+              </Segment>
+            ))}
+          </div>
           <div className="overflow-hidden rounded-lg border border-notion-border">
             <div data-no-capture className="flex items-center justify-between gap-3 border-b border-notion-border px-3 py-2">
               <div className="flex rounded-md bg-notion-surface p-0.5 text-[13px] font-medium">
@@ -406,12 +460,12 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {ROWS.map((r) => (
+                  {rows.map((r) => (
                     <tr key={r.id}>
                       <th className="sticky left-0 z-10 border-t border-notion-border bg-white py-0 pr-3 pl-3 text-left font-medium whitespace-nowrap">
                         <span className="sm:hidden">{r.short}</span>
                         <span className="hidden sm:inline">{r.name}</span>
-                        <span className="ml-1.5 text-[12px] font-normal text-notion-subtle">{Math.round(r.weight * 100)}%</span>
+                        <span className="ml-1.5 text-[12px] font-normal text-notion-subtle">{r.weight}%</span>
                       </th>
                       {grid[r.id].map((v, w) => {
                         const np = v === NP
@@ -482,17 +536,26 @@ export default function App() {
         </Section>
 
         {/* Результат */}
-        <Section title="Результат">
-          <Result calc={calc} missing={missing ?? (calc.t === null ? 'Выбери итоговую оценку' : null)} />
+        <Section capture title="Результат">
+          <Result calc={calc} rows={rows} missing={missing ?? (calc.t === null ? 'Выбери итоговую оценку' : null)} />
         </Section>
 
         {/* Стипендия */}
-        <Section title="Стипендия" desc="Сколько нужно на сессии, чтобы итог по предмету был не ниже 70 или 90.">
+        <Section capture title="Стипендия" desc="Сколько нужно на сессии, чтобы итог по предмету был не ниже 70 или 90.">
           <div className="divide-y divide-notion-border overflow-hidden rounded-lg border border-notion-border">
             {SCHOLARSHIPS.map((s) => (
               <ScholarshipRow key={s.min} name={s.name} min={s.min} calc={calc} missing={missing} />
             ))}
           </div>
+        </Section>
+
+        <Section title="По каким формулам считаем">
+          <figure className="overflow-hidden rounded-lg border border-notion-border">
+            <img src={formulaPhoto} alt="Фото конспекта с формулами рейтинга, итоговой оценки и весами занятий" width={1219} height={904} loading="lazy" className="block h-auto w-full" />
+            <figcaption className="border-t border-notion-border bg-notion-soft px-5 py-3 text-[14px] leading-[1.5] text-notion-muted">
+              Расчёты основаны на формулах и весах занятий из конспекта на фото.
+            </figcaption>
+          </figure>
         </Section>
 
         <Footer />
@@ -512,6 +575,7 @@ function Segment({ active, onClick, children }: { active: boolean; onClick: () =
   return (
     <button
       onClick={onClick}
+      aria-pressed={active}
       className={`rounded-[5px] px-3 py-1 transition-colors ${active ? 'bg-white text-notion-ink shadow-[0_1px_2px_rgba(0,0,0,0.1)]' : 'text-notion-muted hover:text-notion-ink'}`}
     >
       {children}
@@ -546,9 +610,9 @@ function BookIcon() {
   )
 }
 
-function Section({ title, desc, right, children }: { title: string; desc?: string; right?: ReactNode; children: ReactNode }) {
+function Section({ title, desc, right, children, capture }: { title: string; desc?: string; right?: ReactNode; children: ReactNode; capture?: boolean }) {
   return (
-    <section className="mt-12">
+    <section data-capture-section={capture ? '' : undefined} className="mt-12">
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="text-[22px] leading-tight font-bold tracking-[-0.015em] sm:text-[24px]">{title}</h2>
         {right}
@@ -588,19 +652,20 @@ type Calc = {
   t: number | null
 }
 
-function Result({ calc, missing }: { calc: Calc; missing: string | null }) {
+function Result({ calc, rows, missing }: { calc: Calc; rows: WeightedRow[]; missing: string | null }) {
   const { avg, r1, r2, t, admitted } = calc
+  const highlightWarning = admitted && ((r1 !== null && r1 < 50) || (r2 !== null && r2 < 50))
   let big = '—'
   let tone = 'text-notion-subtle'
   let note = missing ?? ''
 
-  if (!missing && avg !== null && t !== null) {
+  if (avg !== null && !admitted) {
+    tone = 'text-ios-red'
+    big = 'Недопуск'
+    note = 'Для допуска нужен общий рейтинг не ниже 50.'
+  } else if (!missing && avg !== null && t !== null) {
     const need = needFor(t, avg, admitted)
-    if (need.kind === 'blocked') {
-      tone = 'text-ios-red'
-      big = 'Недопуск'
-      note = 'Р1 и Р2 должны быть не ниже 50.'
-    } else if (need.kind === 'impossible') {
+    if (need.kind === 'impossible') {
       tone = 'text-ios-red'
       big = 'Нет шансов'
       note = `Даже со 100 на сессии выйдет ${fmt(need.max)}.`
@@ -608,7 +673,7 @@ function Result({ calc, missing }: { calc: Calc; missing: string | null }) {
       tone = 'text-ios-green'
       big = '50'
       note = 'Достаточно просто сдать сессию — минимум 50.'
-    } else {
+    } else if (need.kind === 'score') {
       tone = need.value > 85 ? 'text-ios-orange' : 'text-ios-green'
       big = fmt(need.value)
       note = need.value > 85 ? 'Реально, но придётся постараться.' : 'Вполне реально.'
@@ -627,7 +692,12 @@ function Result({ calc, missing }: { calc: Calc; missing: string | null }) {
         <Stat label="Р2" value={fmt(r2)} />
         <Stat label="Рейтинг допуска" value={fmt(avg)} />
       </div>
+      <p className={`border-t border-notion-border px-5 py-3 text-[14px] leading-[1.5] ${highlightWarning ? 'bg-notion-surface font-medium text-ios-orange' : 'text-notion-muted'}`}>
+        {highlightWarning && 'Общий рейтинг даёт допуск, но один из рейтингов ниже 50. '}
+        На некоторых кафедрах или дисциплинах Р1 и Р2 могут требоваться не ниже 50 каждый. Уточни это у преподавателя или в силлабусе.
+      </p>
       <div className="border-t border-notion-border bg-notion-soft px-5 py-3 font-mono text-[12.5px] leading-[1.6] text-notion-muted">
+        <div>ТК = {rows.map((row) => `${row.formula} × ${fmt(row.weight / 100)}`).join(' + ')}</div>
         Р = (ТК + РК) / 2 · Итог = рейтинг × 0,6 + сессия × 0,4
       </div>
     </div>
