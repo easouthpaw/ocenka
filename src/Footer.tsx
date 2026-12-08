@@ -1,4 +1,12 @@
 const TELEGRAM_URL = 'https://t.me/easouthpaw'
+const VISITOR_BADGE_URL = 'https://visitor-badge.one9x.com/badge?' + new URLSearchParams({
+  page_id: 'easouthpaw.github.io/ocenka',
+  unique: 'true',
+  timeframe: '86400',
+  left_text: 'Посетители',
+  left_color: '#595959',
+  right_color: '#37352f',
+})
 
 /** Общий низ страницы: про хранение данных и связь с автором. */
 export default function Footer() {
@@ -23,6 +31,16 @@ export default function Footer() {
           Написать в Telegram
         </a>
       </div>
+      {window.location.hostname === 'easouthpaw.github.io' && (
+        <img
+          className="mt-4 block h-5 w-auto"
+          src={VISITOR_BADGE_URL}
+          alt="Счётчик посетителей сайта"
+          title="Повторные визиты в течение 24 часов учитываются один раз"
+          referrerPolicy="no-referrer"
+          onError={(event) => { event.currentTarget.hidden = true }}
+        />
+      )}
     </footer>
   )
 }
