@@ -360,7 +360,7 @@ export default function App() {
           <p className="mt-2 text-[16px] leading-[1.6] text-notion-muted">Заполни оценки за семестр и выбери, какую итоговую хочешь.</p>
           <div className="mt-5 rounded-md bg-notion-surface px-4 py-4 text-[15px] leading-[1.55]">
             <p className="font-semibold">Неофициальный калькулятор · студенческий проект</p>
-            <p className="text-notion-muted">В расчётах возможны ошибки и расхождения с правилами твоей дисциплины. Сверь результат с силлабусом или уточни его у преподавателя.</p>
+            <p className="text-notion-muted">Расчёты носят справочный характер. Возможны ошибки и расхождения с официальными результатами.</p>
           </div>
           <div data-no-capture className="mt-5 flex flex-wrap gap-2">
             <button
@@ -693,8 +693,7 @@ function Result({ calc, rows, missing }: { calc: Calc; rows: WeightedRow[]; miss
         <Stat label="Рейтинг допуска" value={fmt(avg)} />
       </div>
       <p className={`border-t border-notion-border px-5 py-3 text-[14px] leading-[1.5] ${highlightWarning ? 'bg-notion-surface font-medium text-ios-orange' : 'text-notion-muted'}`}>
-        {highlightWarning && 'Общий рейтинг даёт допуск, но один из рейтингов ниже 50. '}
-        На некоторых кафедрах или дисциплинах Р1 и Р2 могут требоваться не ниже 50 каждый. Уточни это у преподавателя или в силлабусе.
+        Результат калькулятора предварительный. Фактический допуск к сессии может отличаться.
       </p>
       <div className="border-t border-notion-border bg-notion-soft px-5 py-3 font-mono text-[12.5px] leading-[1.6] text-notion-muted">
         <div>ТК = {rows.map((row) => `${row.formula} × ${fmt(row.weight / 100)}`).join(' + ')}</div>
