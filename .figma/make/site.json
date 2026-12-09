@@ -8,5 +8,8 @@
     "ignoreReducedMotion": false
   },
   "title": "Сколько нужно на экзамен – ЕНУ",
-  "language": "ru"
+  "language": "ru",
+  "openGraph": {
+    "image": "https://easouthpaw.github.io/ocenka/link-preview.png"
+  }
 }
