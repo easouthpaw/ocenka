@@ -1,10 +1,12 @@
 {
-  "description": "Helps university students calculate the exam score they need by entering grades for 15 weeks of lectures, practice, and independent study, plus their target final grade.",
+  "description": "Рассчитай необходимый балл на экзамен по оценкам за 15 недель.",
   "robots": {
     "index": false
   },
   "accessibility": {
     "addBypassLinks": false,
     "ignoreReducedMotion": false
-  }
+  },
+  "title": "Сколько нужно на экзамен – ЕНУ",
+  "language": "ru"
 }
